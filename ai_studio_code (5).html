@@ -1,0 +1,324 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>情绪魔法镜 - 面部识别互动</title>
+    <!-- 引入 face-api.js 人脸识别库 -->
+    <script src="https://cdn.jsdelivr.net/npm/face-api.js@0.22.2/dist/face-api.min.js"></script>
+    <style>
+        body {
+            font-family: "Rounded Mplus 1c", "Microsoft YaHei", sans-serif;
+            background-color: #E0F7FA;
+            margin: 0;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            min-height: 100vh;
+        }
+
+        h1 { color: #006064; margin: 10px; }
+
+        /* 游戏主容器 */
+        #game-container {
+            position: relative;
+            width: 90%;
+            max-width: 640px;
+            background: white;
+            padding: 10px;
+            border-radius: 20px;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.1);
+            text-align: center;
+        }
+
+        /* 视频和画布重叠 */
+        .camera-wrapper {
+            position: relative;
+            width: 100%;
+            height: 400px; /* 固定高度 */
+            background: #000;
+            border-radius: 15px;
+            overflow: hidden;
+            margin: 0 auto;
+            display: flex;
+            justify-content: center;
+            align-items: center;
+        }
+
+        video {
+            position: absolute;
+            width: 100%;
+            height: 100%;
+            object-fit: cover; /* 保证视频填满 */
+        }
+
+        /* 覆盖在视频上的表情文字 */
+        #overlay-text {
+            position: absolute;
+            bottom: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            background: rgba(255, 255, 255, 0.8);
+            padding: 5px 15px;
+            border-radius: 20px;
+            font-size: 1.2rem;
+            font-weight: bold;
+            color: #333;
+            z-index: 10;
+        }
+
+        /* NPC 提示区 */
+        #npc-area {
+            margin-top: 15px;
+            padding: 15px;
+            background: #FFF3E0;
+            border-radius: 15px;
+            border: 3px solid #FF9800;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            gap: 15px;
+        }
+
+        .npc-avatar { font-size: 3rem; }
+        .npc-dialog { font-size: 1.2rem; color: #E65100; font-weight: bold; }
+
+        /* 状态提示 */
+        #status-msg {
+            font-size: 1.5rem;
+            color: #0097A7;
+            margin-top: 50px;
+        }
+
+        /* 成功特效 */
+        .sparkle {
+            position: absolute;
+            font-size: 5rem;
+            animation: pop 0.5s ease;
+            z-index: 20;
+            pointer-events: none;
+        }
+
+        @keyframes pop {
+            0% { transform: scale(0); opacity: 0; }
+            50% { transform: scale(1.5); opacity: 1; }
+            100% { transform: scale(1); opacity: 0; }
+        }
+
+        button.start-btn {
+            background: #00BCD4;
+            color: white;
+            border: none;
+            padding: 15px 40px;
+            font-size: 1.5rem;
+            border-radius: 50px;
+            cursor: pointer;
+            margin-top: 20px;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>🦁 情绪魔法镜</h1>
+
+    <div id="loading" style="margin-top: 50px; text-align: center;">
+        <div style="font-size: 3rem;">⏳</div>
+        <p>正在呼叫魔法AI...</p>
+        <p style="font-size: 0.9rem; color: #666;">(第一次加载需要10-20秒，请稍等)</p>
+    </div>
+
+    <div id="game-container" style="display: none;">
+        <div class="camera-wrapper">
+            <video id="video" autoplay muted playsinline></video>
+            <div id="overlay-text">等待表情...</div>
+            <div id="sparkle-container"></div>
+        </div>
+
+        <div id="npc-area">
+            <div class="npc-avatar">🦁</div>
+            <div class="npc-dialog" id="instruction">准备好了吗？</div>
+        </div>
+        
+        <div style="margin-top:10px; color:#888; font-size:0.9rem;">
+            请允许浏览器使用摄像头权限
+        </div>
+    </div>
+
+    <script>
+        const video = document.getElementById('video');
+        const instructionText = document.getElementById('instruction');
+        const overlayText = document.getElementById('overlay-text');
+        
+        // 游戏状态
+        let currentTargetEmotion = '';
+        let isGameActive = false;
+        let detectionLoop;
+
+        // 定义模型加载地址 (使用 GitHub Pages 托管的公共模型)
+        const MODEL_URL = 'https://justadudewhohacks.github.io/face-api.js/models';
+
+        // 1. 初始化：加载 AI 模型
+        Promise.all([
+            faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL),
+            faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL)
+        ]).then(startVideo).catch(err => {
+            console.error(err);
+            alert("模型加载失败，请检查网络或刷新重试。");
+        });
+
+        // 2. 启动摄像头
+        function startVideo() {
+            navigator.mediaDevices.getUserMedia({ video: {} })
+                .then(stream => {
+                    video.srcObject = stream;
+                    document.getElementById('loading').style.display = 'none';
+                    document.getElementById('game-container').style.display = 'block';
+                    startGameLoop();
+                })
+                .catch(err => {
+                    console.error(err);
+                    alert("无法打开摄像头。请确保您允许了摄像头权限，并且使用了 HTTPS 或 CodePen 运行。");
+                });
+        }
+
+        // 3. 游戏主逻辑循环
+        function startGameLoop() {
+            // 开始第一个任务
+            setNewTask();
+
+            video.addEventListener('play', () => {
+                detectionLoop = setInterval(async () => {
+                    // 核心：检测人脸和表情
+                    const detections = await faceapi.detectAllFaces(video, new faceapi.TinyFaceDetectorOptions()).withFaceExpressions();
+
+                    if (detections.length > 0) {
+                        // 获取置信度最高的表情
+                        const expressions = detections[0].expressions;
+                        const mainEmotion = getDominantEmotion(expressions);
+                        
+                        // 显示当前识别到的结果（翻译成中文）
+                        const cnEmotion = translateEmotion(mainEmotion.emotion);
+                        overlayText.innerText = `我看到了：${cnEmotion}`;
+
+                        // 检查是否完成任务
+                        if (mainEmotion.emotion === currentTargetEmotion && mainEmotion.score > 0.7) {
+                            handleSuccess();
+                        }
+                    } else {
+                        overlayText.innerText = "没看到脸哦，靠近一点";
+                    }
+                }, 200); // 每200毫秒检测一次
+            });
+        }
+
+        // 找出数值最大的表情
+        function getDominantEmotion(expressions) {
+            return Object.keys(expressions).reduce((a, b) => 
+                expressions[a] > expressions[b] ? { emotion: a, score: expressions[a] } : { emotion: b, score: expressions[b] }
+            , { emotion: 'neutral', score: 0 });
+        }
+
+        // 设置新任务
+        function setNewTask() {
+            const tasks = [
+                { key: 'happy', text: "你能对我笑一个吗？(开心)", icon: "😊" },
+                { key: 'surprised', text: "做一个惊讶的表情！(哇！)", icon: "😲" },
+                { key: 'angry', text: "假装很生气！(哼！)", icon: "😠" },
+                { key: 'sad', text: "假装很伤心...(呜呜)", icon: "😢" }
+            ];
+
+            // 随机选一个（避免和上一次一样）
+            let nextTask;
+            do {
+                nextTask = tasks[Math.floor(Math.random() * tasks.length)];
+            } while (nextTask.key === currentTargetEmotion);
+
+            currentTargetEmotion = nextTask.key;
+            instructionText.innerText = nextTask.text;
+            document.querySelector('.npc-avatar').innerText = "🦁";
+        }
+
+        // 处理成功
+        function handleSuccess() {
+            // 暂停检测防止重复触发
+            clearInterval(detectionLoop);
+            
+            // 视觉反馈
+            instructionText.innerText = "太棒了！你说对了！✨";
+            instructionText.style.color = "#00C853";
+            document.querySelector('.npc-avatar').innerText = "🌟";
+            showSparkle();
+
+            // 语音反馈 (TTS)
+            speak("太棒了！你做得真好。");
+
+            // 3秒后进入下一关
+            setTimeout(() => {
+                instructionText.style.color = "#E65100";
+                setNewTask();
+                // 重启检测
+                video.play(); // 触发 event listener 重新 setInterval
+                // 注意：上面 video.play 会导致重复绑定 interval，这里需要简单处理：
+                // 实际上 video 一直在 play，我们只需要重新 setInterval
+                 detectionLoop = setInterval(async () => {
+                    // ... 重复上面的检测逻辑 ... 
+                    // 为了代码简洁，实际应该封装检测函数，这里简化处理，直接刷新页面或重置标志位更好
+                    // 这里我们采用简单重置标志位的逻辑，不清除Interval，而是用标志位控制
+                 }, 200);
+            }, 3000);
+        }
+        
+        // 修正逻辑：优化 success 处理，不清除 interval，而是加锁
+        let isLocked = false;
+        // 重写上面的 handleSuccess
+        handleSuccess = function() {
+            if (isLocked) return;
+            isLocked = true;
+
+            instructionText.innerText = "太棒了！做到了！✨";
+            document.querySelector('.npc-avatar').innerText = "🌟";
+            showSparkle();
+            speak("太棒了！");
+
+            setTimeout(() => {
+                setNewTask();
+                isLocked = false;
+            }, 3000);
+        }
+
+
+        function showSparkle() {
+            const container = document.getElementById('sparkle-container');
+            const el = document.createElement('div');
+            el.innerText = "⭐";
+            el.className = "sparkle";
+            el.style.left = "50%";
+            el.style.top = "50%";
+            el.style.transform = "translate(-50%, -50%)";
+            container.appendChild(el);
+            setTimeout(() => el.remove(), 1000);
+        }
+
+        function translateEmotion(eng) {
+            const map = {
+                'neutral': '平静',
+                'happy': '开心',
+                'sad': '伤心',
+                'angry': '生气',
+                'fearful': '害怕',
+                'disgusted': '厌恶',
+                'surprised': '惊讶'
+            };
+            return map[eng] || eng;
+        }
+
+        function speak(text) {
+            if ('speechSynthesis' in window) {
+                const u = new SpeechSynthesisUtterance(text);
+                u.lang = 'zh-CN';
+                window.speechSynthesis.speak(u);
+            }
+        }
+    </script>
+</body>
+</html>
